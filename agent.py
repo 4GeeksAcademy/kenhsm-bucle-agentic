@@ -8,13 +8,18 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import requests
+from dotenv import load_dotenv
 from openai import OpenAI
+
+load_dotenv()
 
 BASE_DIR = Path(__file__).resolve().parent
 CONVERSATION_LOG = BASE_DIR / "conversation_log.csv"
 LOG_HEADERS = ["actor", "message", "tool_call", "timestamp"]
 API_BASE_URL = os.getenv("INVENTORY_API_BASE_URL", "http://127.0.0.1:8000")
-MODEL_NAME = os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
+USING_GROQ = bool(os.getenv("GROQ_API_KEY")) and not bool(os.getenv("OPENAI_API_KEY"))
+DEFAULT_MODEL = "llama-3.1-8b-instant" if USING_GROQ else "gpt-4.1-mini"
+MODEL_NAME = os.getenv("OPENAI_MODEL") or os.getenv("GROQ_MODEL") or DEFAULT_MODEL
 
 SYSTEM_PROMPT = """
 Eres un asistente de inventario para una tienda de suministros de cafeterias.
@@ -28,67 +33,77 @@ Reglas:
 - Si necesitas datos o cambios de inventario, usa tools.
 - Si hay ambiguedad, pide aclaracion breve.
 - Da respuestas concisas y utiles para negocio.
+- Cuando consultes alertas de stock bajo, lista TODOS los productos devueltos sin omitir ninguno.
+- Si el resultado de tool incluye el campo `low_stock_summary`, usalo como base y respeta todos sus items.
 """.strip()
 
 TOOLS: List[Dict[str, Any]] = [
     {
         "type": "function",
-        "name": "list_inventory",
-        "description": "List all products currently stored in inventory.",
-        "parameters": {"type": "object", "properties": {}, "required": []},
-    },
-    {
-        "type": "function",
-        "name": "create_product",
-        "description": "Create a new product in inventory.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "name": {"type": "string", "description": "Product name."},
-                "quantity": {
-                    "type": "integer",
-                    "description": "Initial quantity of product.",
-                },
-                "unit": {"type": "string", "description": "Unit of measure."},
-            },
-            "required": ["name", "quantity", "unit"],
+        "function": {
+            "name": "list_inventory",
+            "description": "List all products currently stored in inventory.",
+            "parameters": {"type": "object", "properties": {}, "required": []},
         },
     },
     {
         "type": "function",
-        "name": "update_stock",
-        "description": (
-            "Update stock of an existing product by product_id using delta. "
-            "Use positive delta for inbound stock and negative delta for sales."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "product_id": {
-                    "type": "integer",
-                    "description": "Existing product identifier.",
+        "function": {
+            "name": "create_product",
+            "description": "Create a new product in inventory.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Product name."},
+                    "quantity": {
+                        "type": "integer",
+                        "description": "Initial quantity of product.",
+                    },
+                    "unit": {"type": "string", "description": "Unit of measure."},
                 },
-                "delta": {
-                    "type": "integer",
-                    "description": "Quantity change, positive or negative.",
-                },
+                "required": ["name", "quantity", "unit"],
             },
-            "required": ["product_id", "delta"],
         },
     },
     {
         "type": "function",
-        "name": "get_low_stock_alerts",
-        "description": "Get products below low-stock threshold.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "threshold": {
-                    "type": "integer",
-                    "description": "Alert threshold. Defaults to 10.",
-                }
+        "function": {
+            "name": "update_stock",
+            "description": (
+                "Update stock of an existing product by product_id using delta. "
+                "Use positive delta for inbound stock and negative delta for sales."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "product_id": {
+                        "type": "integer",
+                        "description": "Existing product identifier.",
+                    },
+                    "delta": {
+                        "type": "integer",
+                        "description": "Quantity change, positive or negative.",
+                    },
+                },
+                "required": ["product_id", "delta"],
             },
-            "required": [],
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_low_stock_alerts",
+            "description": "Get products below low-stock threshold.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "threshold": {
+                        "type": "integer",
+                        "description": "Alert threshold. Defaults to 10.",
+                    }
+                },
+                "required": [],
+            },
         },
     },
 ]
@@ -136,6 +151,18 @@ def _handle_http_error(response: requests.Response) -> str:
     )
 
 
+def _build_low_stock_summary(products: List[Dict[str, Any]], threshold: int) -> str:
+    if not products:
+        return f"No hay productos por debajo del umbral {threshold}."
+
+    lines = [f"Productos por debajo de {threshold}:"]
+    for product in products:
+        lines.append(
+            f"- {product['name']}: {product['quantity']} {product['unit']}"
+        )
+    return "\n".join(lines)
+
+
 def call_tool(name: str, arguments: Dict[str, Any]) -> str:
     if name == "list_inventory":
         response = requests.get(f"{API_BASE_URL}/inventory", timeout=20)
@@ -167,7 +194,16 @@ def call_tool(name: str, arguments: Dict[str, Any]) -> str:
             f"{API_BASE_URL}/inventory/alerts", params={"threshold": threshold}, timeout=20
         )
         if response.ok:
-            return json.dumps({"ok": True, "data": response.json()}, ensure_ascii=True)
+            products = response.json()
+            return json.dumps(
+                {
+                    "ok": True,
+                    "data": products,
+                    "threshold": threshold,
+                    "low_stock_summary": _build_low_stock_summary(products, threshold),
+                },
+                ensure_ascii=True,
+            )
         return _handle_http_error(response)
 
     return json.dumps(
@@ -191,39 +227,22 @@ def parse_tool_args(arguments: str) -> Dict[str, Any]:
     return {}
 
 
-def collect_text_output(response: Any) -> str:
-    output_text = getattr(response, "output_text", None)
-    if output_text:
-        return output_text.strip()
-
-    chunks: List[str] = []
-    for item in getattr(response, "output", []):
-        if getattr(item, "type", "") != "message":
-            continue
-        for content in getattr(item, "content", []):
-            if getattr(content, "type", "") == "output_text":
-                chunks.append(getattr(content, "text", ""))
-
-    return "\n".join(part for part in chunks if part).strip()
-
-
 def agent_loop(client: OpenAI, messages: List[Dict[str, Any]]) -> str:
     max_rounds = 8
 
     for _ in range(max_rounds):
-        response = client.responses.create(
+        response = client.chat.completions.create(
             model=MODEL_NAME,
-            input=messages,
+            messages=messages,
             tools=TOOLS,
             tool_choice="auto",
         )
 
-        function_calls = [
-            item for item in response.output if getattr(item, "type", "") == "function_call"
-        ]
+        message = response.choices[0].message
+        tool_calls = message.tool_calls or []
 
-        if not function_calls:
-            final_text = collect_text_output(response)
+        if not tool_calls:
+            final_text = (message.content or "").strip()
             if not final_text:
                 final_text = (
                     "No pude generar una respuesta final. Verifica que la API este activa "
@@ -231,19 +250,36 @@ def agent_loop(client: OpenAI, messages: List[Dict[str, Any]]) -> str:
                 )
             return final_text
 
-        for call in function_calls:
-            tool_name = call.name
-            args = parse_tool_args(call.arguments)
+        messages.append(
+            {
+                "role": "assistant",
+                "content": message.content or "",
+                "tool_calls": [
+                    {
+                        "id": call.id,
+                        "type": "function",
+                        "function": {
+                            "name": call.function.name,
+                            "arguments": call.function.arguments,
+                        },
+                    }
+                    for call in tool_calls
+                ],
+            }
+        )
+
+        for call in tool_calls:
+            tool_name = call.function.name
+            args = parse_tool_args(call.function.arguments)
             tool_result = call_tool(tool_name, args)
 
             append_log("tool", tool_result, tool_name)
-
-            messages.append(call.model_dump())
             messages.append(
                 {
-                    "type": "function_call_output",
-                    "call_id": call.call_id,
-                    "output": tool_result,
+                    "role": "tool",
+                    "tool_call_id": call.id,
+                    "name": tool_name,
+                    "content": tool_result,
                 }
             )
 
@@ -251,12 +287,21 @@ def agent_loop(client: OpenAI, messages: List[Dict[str, Any]]) -> str:
 
 
 def main() -> None:
-    if not os.getenv("OPENAI_API_KEY"):
-        print("Falta OPENAI_API_KEY en variables de entorno.")
-        print("Configura la clave y vuelve a ejecutar este agente.")
+    api_key = os.getenv("OPENAI_API_KEY") or os.getenv("GROQ_API_KEY")
+    if not api_key:
+        print("Falta OPENAI_API_KEY o GROQ_API_KEY en variables de entorno.")
+        print("Configura la clave en .env y vuelve a ejecutar este agente.")
         return
 
-    client = OpenAI()
+    base_url = os.getenv("OPENAI_BASE_URL")
+    if not base_url and os.getenv("GROQ_API_KEY") and not os.getenv("OPENAI_API_KEY"):
+        base_url = "https://api.groq.com/openai/v1"
+
+    client_kwargs: Dict[str, Any] = {"api_key": api_key}
+    if base_url:
+        client_kwargs["base_url"] = base_url
+
+    client = OpenAI(**client_kwargs)
 
     print("Agente de inventario iniciado. Escribe 'salir' para terminar.")
 
@@ -276,7 +321,7 @@ def main() -> None:
         messages.append(
             {
                 "role": "user",
-                "content": [{"type": "input_text", "text": user_input}],
+                "content": user_input,
             }
         )
 
@@ -294,12 +339,7 @@ def main() -> None:
         print(f"Agente: {reply}")
         append_log("agent", reply)
 
-        messages.append(
-            {
-                "role": "assistant",
-                "content": [{"type": "output_text", "text": reply}],
-            }
-        )
+        messages.append({"role": "assistant", "content": reply})
 
 
 if __name__ == "__main__":

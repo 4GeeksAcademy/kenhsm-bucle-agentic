@@ -1,0 +1,21 @@
+actor,message,tool_call,timestamp
+user,Añade un producto llamado Vasos 12oz con cantidad 5 y unidad caja,,2026-07-25T03:31:25.326593+00:00
+tool,"{""ok"": true, ""data"": {""id"": 1, ""name"": ""Vasos 12oz"", ""quantity"": 5, ""unit"": ""caja""}}",create_product,2026-07-25T03:31:26.498772+00:00
+tool,"{""ok"": true, ""data"": [{""id"": 1, ""name"": ""Vasos 12oz"", ""quantity"": 5, ""unit"": ""caja""}]}",list_inventory,2026-07-25T03:31:26.878551+00:00
+agent,El inventario ahora muestra que hay 5 cajas de vasos 12oz disponibles.,,2026-07-25T03:31:27.147894+00:00
+user,Registra una venta de 2 cajas de Vasos 12oz,,2026-07-25T03:31:31.986020+00:00
+agent,"Ocurrio un error inesperado: Error code: 400 - {'error': {'message': 'Input contains unsupported content types or unsupported content fields', 'type': 'invalid_request_error'}}",,2026-07-25T03:31:32.075179+00:00
+user,Añade un producto llamado Paletinas Test IA con cantidad 12 y unidad bolsa,,2026-07-25T03:32:25.840395+00:00
+tool,"{""ok"": true, ""data"": {""id"": 2, ""name"": ""Paletinas Test IA"", ""quantity"": 12, ""unit"": ""bolsa""}}",create_product,2026-07-25T03:32:26.475122+00:00
+agent,¡El producto ha sido creado con éxito!,,2026-07-25T03:32:26.699546+00:00
+user,Registra una venta de 5 bolsas de Paletinas Test IA,,2026-07-25T03:32:32.088127+00:00
+tool,"{""ok"": true, ""data"": {""id"": 2, ""name"": ""Paletinas Test IA"", ""quantity"": 7, ""unit"": ""bolsa""}}",update_stock,2026-07-25T03:32:32.538961+00:00
+agent,¡La venta ha sido registrada con éxito! El stock queda actualizado a 7 bolsas de Paletinas Test IA.,,2026-07-25T03:32:32.762134+00:00
+user,Muéstrame las alertas de stock bajo,,2026-07-25T03:32:37.050092+00:00
+tool,"{""ok"": true, ""data"": [{""id"": 1, ""name"": ""Vasos 12oz"", ""quantity"": 5, ""unit"": ""caja""}]}",get_low_stock_alerts,2026-07-25T03:32:37.690046+00:00
+agent,"Existen productos con stock bajo. En concreto, los vasos 12oz tienen un stock de 5 cajas.",,2026-07-25T03:32:38.094491+00:00
+user,Muéstrame las alertas de stock bajo,,2026-07-25T03:34:13.201201+00:00
+tool,"{""ok"": true, ""data"": [{""id"": 1, ""name"": ""Vasos 12oz"", ""quantity"": 5, ""unit"": ""caja""}, {""id"": 2, ""name"": ""Paletinas Test IA"", ""quantity"": 7, ""unit"": ""bolsa""}], ""threshold"": 10, ""low_stock_summary"": ""Productos por debajo de 10:\n- Vasos 12oz: 5 caja\n- Paletinas Test IA: 7 bolsa""}",get_low_stock_alerts,2026-07-25T03:34:13.772949+00:00
+agent,"Los productos con stock bajo son:
+- Vasos 12oz: 5 caja
+- Paletinas Test IA: 7 bolsa",,2026-07-25T03:34:14.054747+00:00
